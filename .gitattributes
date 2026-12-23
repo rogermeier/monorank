@@ -1,0 +1,12 @@
+# Keep the line endings each file needs, on every system
+*.md     text
+*.html   text eol=lf
+*.py     text eol=lf
+*.sh     text eol=lf
+*.ini    text
+*.BAS    text eol=crlf
+*.asm    text eol=crlf
+*.hex    -text
+*.bin    binary
+*.png    binary
+*.xojo_* text eol=lf

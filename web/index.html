@@ -1,0 +1,1329 @@
+<!doctype html>
+<!--
+  MONORANK: chess with one dimension.
+
+  Roger Meier, 2026
+  Written with Claude (Anthropic)
+
+  Earlier one-dimensional chess games include those of Martin Gardner (1980)
+  and Doc Pop (2018). Dropping captured pieces comes from shogi.
+
+  Everything is in this one file:
+    1. Page-wide styles, in the head
+    2. The game view (id "vgame"): controls, board, reserves and rules
+    3. The strategy tips view (id "vtips"), hidden until it is asked for
+    4. A script with the engine: the rules and the computer player
+    5. A script with the web page: drawing, clicks and running the game
+  Each section's styles sit just above its HTML.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Monorank</title>
+    <meta
+      name="claude:search"
+      content="Monorank, a playable one-dimensional chess game on a row of 14 squares. Play against the computer at three levels or against a friend on one screen. Captured pieces change sides and can be dropped back, as in shogi. An option marks the squares the opponent attacks. Bold yellow page with a strip board, the rules below and a strategy tips page."
+    />
+    <!-- The font is the only thing loaded from outside. Without it, the page uses Helvetica or Arial. -->
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      /* The colors. In light-dark(a, b), a is for light mode and b for dark mode. */
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#f7bd2b, #3a1030); /* page background */
+        --ink: light-dark(#1d1408, #fff0d2); /* text and outlines */
+        --lo: light-dark(#fff6df, #280a21); /* background of the rules */
+        --a: light-dark(#1746c9, #ffc53d); /* accent, for focus and selection */
+      }
+      /* Set by the Claude viewer to force a theme. Otherwise the system setting decides. */
+      :root[data-theme='light'] {
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          17px/1.5 Archivo,
+          'Helvetica Neue',
+          Arial,
+          sans-serif;
+        overflow-x: clip;
+      }
+      /* .w keeps content to a readable width, centered in the window. */
+      .w {
+        max-width: 1240px;
+        margin: auto;
+        padding: 0 16px;
+      }
+      h1,
+      h2 {
+        line-height: 1.05;
+        margin: 0;
+        font-stretch: 115%;
+        font-weight: 750;
+      }
+      h1 {
+        font-size: clamp(34px, 5vw, 50px);
+      }
+      h2 {
+        font-size: 32px;
+      }
+      button,
+      select {
+        font: inherit;
+        font-size: 16px;
+        min-height: 44px;
+        border: 2px solid var(--ink);
+        border-radius: 6px;
+        background: transparent;
+        color: var(--ink);
+        padding: 0 14px;
+        cursor: pointer;
+      }
+      select option {
+        color: #111;
+        background: #fff;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      a {
+        color: inherit;
+        font-weight: 700;
+        text-underline-offset: 3px;
+      }
+      :focus-visible {
+        outline: 3px solid var(--a);
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- ==================== The game ==================== -->
+    <div id="vgame">
+      <style>
+        /* Title and controls */
+        .top {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 12px 28px;
+          align-items: end;
+          justify-content: space-between;
+          padding-top: 28px;
+        }
+        .top p {
+          margin: 6px 0 0;
+          max-width: 46ch;
+        }
+        .ctl {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        /* The message line above the board */
+        #st {
+          font-size: 24px;
+          font-weight: 700;
+          min-height: 36px;
+          margin: 26px auto 12px;
+        }
+        /* The board: a row of buttons, one for each square */
+        #bd {
+          display: flex;
+          background: #1d1408;
+          padding: 10px 0;
+          gap: 0;
+        }
+        .c {
+          flex: 1;
+          aspect-ratio: 1/1.35;
+          border: 0;
+          border-radius: 0;
+          padding: 0;
+          position: relative;
+          background: #fffaf0;
+          color: #1d1408;
+          min-height: 0;
+          display: grid;
+          place-items: center;
+        }
+        /* .d: a dark square */
+        .c.d {
+          background: #8d6a4a;
+        }
+        .c svg {
+          width: 88%;
+          max-width: 92px;
+          display: block;
+        }
+        /* The square number in the corner */
+        .c i {
+          position: absolute;
+          left: 5px;
+          bottom: 2px;
+          font:
+            600 13px/1.2 Archivo,
+            sans-serif;
+          opacity: 0.75;
+        }
+        .c.d i {
+          color: #fff;
+          opacity: 1;
+        }
+        /* .atk: attacked by the opponent, shown as a red edge */
+        .c.atk::before {
+          content: '';
+          position: absolute;
+          inset: 0 0 auto;
+          height: 11px;
+          background: #e5202a;
+          border-bottom: 2px solid #fff;
+          z-index: 1;
+        }
+        /* The attack marks checkbox and the link to the tips */
+        .tog {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          min-height: 44px;
+          cursor: pointer;
+        }
+        .tog input {
+          width: 22px;
+          height: 22px;
+          margin: 0;
+          accent-color: #e5202a;
+        }
+        .opt {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0 28px;
+          align-items: center;
+          padding-top: 10px;
+        }
+        /* .last: where the last move started and ended. .sel: the selected piece. .chk: a king in check. */
+        .c.last {
+          box-shadow: inset 0 0 0 4px #f7bd2b;
+        }
+        .c.sel {
+          box-shadow: inset 0 0 0 5px #1746c9;
+        }
+        .c.chk {
+          background: #e5402a;
+        }
+        /* .to: a square the selected piece can go to, shown as a dot */
+        .c.to::after {
+          content: '';
+          position: absolute;
+          width: 30%;
+          aspect-ratio: 1;
+          border-radius: 50%;
+          background: #1746c9;
+          border: 2px solid #fff;
+        }
+        /* .cap: the same, but it captures a piece, so a frame instead of a dot */
+        .c.to.cap::after {
+          width: auto;
+          aspect-ratio: auto;
+          inset: 4px;
+          border-radius: 6px;
+          background: none;
+          border: 5px solid #1746c9;
+        }
+        /* The two reserves */
+        .hands {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 16px;
+          padding-block: 14px;
+        }
+        .hands > div:last-child {
+          text-align: right;
+        }
+        .hand {
+          display: flex;
+          gap: 6px;
+          min-height: 58px;
+          flex-wrap: wrap;
+          margin-top: 4px;
+        }
+        .hands > div:last-child .hand {
+          justify-content: flex-end;
+        }
+        .hand button {
+          background: #c9a67c;
+          color: #1d1408;
+          border-color: #1d1408;
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          padding: 3px 10px 3px 5px;
+          min-height: 54px;
+          font-weight: 700;
+        }
+        .hand button.sel {
+          outline: 4px solid var(--a);
+        }
+        .hand button:disabled {
+          opacity: 0.85;
+        }
+        .hand svg {
+          width: 42px;
+        }
+        .hand em {
+          font-style: normal;
+          opacity: 0.75;
+          align-self: center;
+        }
+        /* The move list */
+        #log {
+          min-height: 28px;
+          margin: 4px auto 32px;
+          font-variant-numeric: tabular-nums;
+        }
+        /* On a phone the board stands upright, with White at the bottom and the reserves beside it. */
+        @media (max-width: 700px) {
+          .play {
+            display: grid;
+            grid-template-columns: 104px 1fr;
+            gap: 0 16px;
+          }
+          #st {
+            grid-column: 1/-1;
+            font-size: 20px;
+            margin: 14px 0 10px;
+            padding: 0 16px;
+            min-height: 60px;
+          }
+          #bd {
+            flex-direction: column-reverse;
+            padding: 0 6px;
+            grid-row: 2;
+            grid-column: 1;
+          }
+          .c {
+            aspect-ratio: auto;
+            height: 44px;
+            flex: none;
+          }
+          .c svg {
+            width: 42px;
+          }
+          .c.to::after {
+            width: 16px;
+          }
+          .c.atk::before {
+            inset: 0 0 0 auto;
+            height: auto;
+            width: 11px;
+            border-bottom: 0;
+            border-left: 2px solid #fff;
+          }
+          .hands {
+            grid-column: 2;
+            grid-row: 2;
+            grid-template-columns: 1fr;
+            align-content: space-between;
+            padding: 0 16px 0 0;
+          }
+          .hands > div:last-child {
+            order: -1;
+            text-align: left;
+          }
+          .hands > div:last-child .hand {
+            justify-content: flex-start;
+          }
+          #log {
+            grid-column: 1/-1;
+            padding-top: 14px;
+          }
+          #st,
+          #log {
+            width: 100%;
+          }
+        }
+      </style>
+      <header class="w top">
+        <div>
+          <h1>Monorank</h1>
+          <p>Chess with one dimension: 14 squares, no way around. Captured pieces join your side.</p>
+        </div>
+        <div class="ctl">
+          <select id="mode" aria-label="Players">
+            <option value="1">You play White</option>
+            <option value="-1">You play Black</option>
+            <option value="0">Two players</option>
+          </select>
+          <select id="lvl" aria-label="Computer level">
+            <option value="0">Easy</option>
+            <option value="1" selected>Medium</option>
+            <option value="2">Hard</option>
+          </select>
+          <button id="new">New game</button><button id="undo">Undo</button><button id="hint">Hint</button>
+        </div>
+      </header>
+      <div class="w opt">
+        <label class="tog"><input type="checkbox" id="atk" />Mark squares the opponent attacks</label
+        ><a href="#strategy-tips">Strategy tips</a>
+      </div>
+      <!-- The script fills in the message, the board, both reserves and the move list. -->
+      <main class="play">
+        <div id="st" class="w" role="status"></div>
+        <div id="bd"></div>
+        <div class="w hands">
+          <div>
+            White's reserve
+            <div class="hand" id="h0"></div>
+          </div>
+          <div>
+            Black's reserve
+            <div class="hand" id="h1"></div>
+          </div>
+        </div>
+        <div id="log" class="w"></div>
+      </main>
+      <style>
+        /* The rules section, also used by the strategy tips */
+        .rules {
+          background: var(--lo);
+          padding: 44px 0 56px;
+        }
+        /* The five piece descriptions */
+        .pcs {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+          gap: 26px 40px;
+          margin: 24px 0 36px;
+        }
+        .pcs h3,
+        .r h3 {
+          margin: 0;
+          font-size: 20px;
+        }
+        .pcs p {
+          margin: 4px 0 0;
+        }
+        /* The small diagrams. .mini b is a dot. */
+        .mini {
+          display: flex;
+          margin-bottom: 10px;
+          border: 3px solid #1d1408;
+        }
+        .mini span {
+          flex: 1;
+          aspect-ratio: 1;
+          background: #fffaf0;
+          display: grid;
+          place-items: center;
+        }
+        .mini span:nth-child(even) {
+          background: #8d6a4a;
+        }
+        .mini b {
+          width: 36%;
+          aspect-ratio: 1;
+          border-radius: 50%;
+          background: #1746c9;
+          border: 2px solid #fff;
+        }
+        .mini svg {
+          width: 95%;
+        }
+        /* Columns of text, as many as fit */
+        .r {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+          gap: 22px 40px;
+        }
+        .r p {
+          margin: 4px 0 0;
+          max-width: 60ch;
+        }
+      </style>
+      <section class="rules">
+        <div class="w">
+          <h2>How to play</h2>
+          <!-- The script fills this in from its RULES list. -->
+          <div class="pcs" id="pcs"></div>
+          <div class="r">
+            <div>
+              <h3>Captures and drops</h3>
+              <p>
+                Take a piece and it goes into your reserve in your color. Instead of moving, you may drop a
+                reserve piece on any empty square, even to give check or checkmate. A pawn can't be dropped on
+                the far end square.
+              </p>
+            </div>
+            <div>
+              <h3>Winning</h3>
+              <p>
+                Checkmate wins. There is no stalemate: if you have no legal move, you lose. The same position
+                three times is a draw.
+              </p>
+            </div>
+            <div>
+              <h3>Getting better</h3>
+              <p>
+                Losing to Medium at first is normal. Read the <a href="#strategy-tips">strategy tips</a>, or
+                turn on the attack marks above the board. A red edge means the opponent could capture there
+                next move with a piece already on the board. Drops aren't marked.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ==================== The strategy tips ==================== -->
+    <div id="vtips" hidden>
+      <style>
+        .th {
+          padding-block: 28px 36px;
+        }
+        .th h1 {
+          margin: 18px 0 6px;
+        }
+        .th p {
+          margin: 0;
+          max-width: 60ch;
+        }
+        .r .mini {
+          margin-bottom: 12px;
+        }
+        #vtips .r {
+          gap: 36px 40px;
+        }
+        /* .hot: a square outlined in red */
+        .mini .hot {
+          box-shadow: inset 0 0 0 4px #e5202a;
+        }
+      </style>
+      <header class="w th">
+        <a href="#play">Back to the game</a>
+        <h1>Strategy tips</h1>
+        <p>Most of the danger comes from pieces that can't be blocked. Start with your king.</p>
+      </header>
+      <section class="rules">
+        <div class="w r">
+          <div>
+            <div class="mini" id="s1" aria-hidden="true"></div>
+            <h3>1. Fear the knight most</h3>
+            <p>
+              You can block a rook's check by dropping a piece in between, but nothing blocks a knight. You
+              have to capture it or move the king. Before each move, look at the squares 2 and 3 away from
+              your king and ask whether a knight could land there.
+            </p>
+          </div>
+          <div>
+            <div class="mini" id="s2" aria-hidden="true"></div>
+            <h3>2. Give your king some air</h3>
+            <p>
+              It starts in the corner with your own rook on its only exit. A knight check you can't capture is
+              then immediate checkmate. The same is true for your opponent.
+            </p>
+          </div>
+          <div>
+            <div class="mini" id="s3" aria-hidden="true"></div>
+            <h3>3. Watch your king's color</h3>
+            <p>
+              Each bishop starts on the enemy king's color, and only pieces on that color block it. White's
+              shields at the start are the knight on 3 and the pawn on 5. Black's are the knight on 12 and the
+              pawn on 10. Move both off that color and the line to your king is open. One step sideways
+              escapes a bishop's check, if that square is free and safe.
+            </p>
+          </div>
+          <div>
+            <h3>4. Count what a trade gives away</h3>
+            <p>
+              Every piece you lose comes back as a drop on any empty square. Before trading, ask who can use
+              their new piece first. Giving up a knight near your own king is especially risky.
+            </p>
+          </div>
+          <div>
+            <h3>5. Save your drops for checks</h3>
+            <p>
+              A piece in reserve threatens every empty square at once. It's often strongest when it lands with
+              check, because your opponent has to respond and you keep the initiative.
+            </p>
+          </div>
+          <div>
+            <h3>First moves</h3>
+            <p>
+              As White, avoid opening with knight 3-6 or bishop 4x10. Those two lost nearly every computer
+              test game. White's other three first moves, bishop 4-6, bishop 4-8 and pawn 5-6, held up about
+              evenly.
+            </p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      /* =====================================================================
+         PART 1: THE ENGINE
+         The rules of Monorank and the computer player. Nothing in this part
+         touches the web page, so it can be ported or run on its own.
+
+         PIECES are small integers. White is positive, Black is negative:
+             1 pawn   2 knight   3 bishop   4 rook   5 king   0 empty square
+
+         A GAME POSITION is an object with three fields:
+             board    array of 14 numbers, square 1 of the screen is board[0]
+             reserve  captured pieces waiting to be dropped, as counts:
+                      reserve[0] is White's, reserve[1] is Black's, and
+                      reserve[0][2] is how many knights White holds
+             turn     1 when White is to move, -1 when Black is
+
+         White moves up the board (+1) and Black moves down (-1). So `turn` is
+         also the direction a pawn moves, and `piece * turn` is positive when
+         the piece belongs to the side to move.
+
+         A MOVE is an array [from, to, drop]:
+             a normal move    [4, 5, 0]    the piece on index 4 goes to 5
+             a drop           [-1, 7, 2]   a knight (2) from the reserve to 7
+         ===================================================================== */
+
+      const PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, KING = 5;
+
+      // What each piece is worth to the computer, indexed by piece number.
+      // The king has no value here because losing it is handled separately.
+      const PIECE_VALUE = [0, 100, 300, 300, 500, 0];
+
+      // The score for winning. Far larger than any material score can get.
+      const MATE = 1000000;
+
+      // Index into `reserve` for a side: White (1) is 0, Black (-1) is 1.
+      function reserveIndex(side) {
+        return side > 0 ? 0 : 1;
+      }
+
+      // The far end square for a side, where its pawns become rooks.
+      function lastSquare(pos, side) {
+        return side > 0 ? pos.board.length - 1 : 0;
+      }
+
+      // Build a position from text such as 'KRNBP....pbnrk'.
+      // Capitals are White, small letters are Black, dots are empty squares.
+      function createPosition(setup) {
+        const board = [...setup].map((letter) => {
+          const piece = '.PNBRK'.indexOf(letter.toUpperCase());
+          const isWhite = letter === letter.toUpperCase();
+          return piece > 0 ? (isWhite ? piece : -piece) : 0;
+        });
+        return { board, reserve: [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]], turn: 1 };
+      }
+
+      function copyPosition(pos) {
+        return { board: [...pos.board], reserve: pos.reserve.map((r) => [...r]), turn: pos.turn };
+      }
+
+      // A text key that is the same whenever the same position comes up again.
+      // Used to spot a position that has been repeated.
+      function positionKey(pos) {
+        return pos.board.join() + '|' + pos.reserve.join() + '|' + pos.turn;
+      }
+
+      // ---------------------------------------------------------------------
+      // Moves
+      // ---------------------------------------------------------------------
+
+      // List every move the pieces can make, WITHOUT checking whether it leaves
+      // the player's own king in check. legalMoves() below does that check. The
+      // search uses this faster list and simply notices when a king is taken.
+      function generateMoves(pos) {
+        const { board, turn } = pos;
+        const size = board.length;
+        const list = [];
+
+        // Add a move if it stays on the board and doesn't land on our own piece.
+        function add(from, to) {
+          if (to < 0 || to >= size) return;
+          if (board[to] * turn > 0) return;
+          list.push([from, to, 0]);
+        }
+
+        for (let from = 0; from < size; from++) {
+          const piece = board[from] * turn;
+          if (piece <= 0) continue; // empty, or the opponent's
+
+          if (piece === PAWN) {
+            add(from, from + turn); // one step forward, capturing the same way
+          } else if (piece === KING) {
+            add(from, from - 1);
+            add(from, from + 1);
+          } else if (piece === KNIGHT) {
+            for (const distance of [2, 3]) {
+              add(from, from - distance);
+              add(from, from + distance);
+            }
+          } else {
+            // Rook and bishop slide until something blocks them. The bishop goes
+            // two squares at a time, which keeps it on its own color and lets it
+            // pass over whatever stands on the other color.
+            const stride = piece === BISHOP ? 2 : 1;
+            for (const step of [-stride, stride]) {
+              for (let to = from + step; to >= 0 && to < size; to += step) {
+                add(from, to);
+                if (board[to]) break; // blocked, by either side's piece
+              }
+            }
+          }
+        }
+
+        // Drops: any reserve piece on any empty square, except that a pawn can't
+        // go on the far end square, where it would have no move left.
+        const reserve = pos.reserve[reserveIndex(turn)];
+        for (let piece = PAWN; piece <= ROOK; piece++) {
+          if (!reserve[piece]) continue;
+          for (let to = 0; to < size; to++) {
+            if (board[to]) continue;
+            if (piece === PAWN && to === lastSquare(pos, turn)) continue;
+            list.push([-1, to, piece]);
+          }
+        }
+        return list;
+      }
+
+      // Play a move by changing the position itself. Returns what unmakeMove()
+      // needs to put everything back.
+      function makeMove(pos, [from, to, drop]) {
+        const { board, turn } = pos;
+        const reserve = pos.reserve[reserveIndex(turn)];
+        const undo = { captured: 0, moved: 0 };
+
+        if (from < 0) {
+          board[to] = drop * turn;
+          reserve[drop]--;
+        } else {
+          undo.captured = board[to];
+          undo.moved = board[from];
+
+          // A captured piece changes sides. (Kings are only ever "captured"
+          // inside the search, and never go into the reserve.)
+          const captured = Math.abs(undo.captured);
+          if (captured && captured !== KING) reserve[captured]++;
+
+          // A pawn reaching the far end becomes a rook.
+          const promotes = undo.moved * turn === PAWN && to === lastSquare(pos, turn);
+          board[from] = 0;
+          board[to] = promotes ? ROOK * turn : undo.moved;
+        }
+
+        pos.turn = -turn;
+        return undo;
+      }
+
+      // Take back a move, given what makeMove() returned for it.
+      function unmakeMove(pos, [from, to, drop], undo) {
+        pos.turn = -pos.turn;
+        const reserve = pos.reserve[reserveIndex(pos.turn)];
+
+        if (from < 0) {
+          pos.board[to] = 0;
+          reserve[drop]++;
+        } else {
+          const captured = Math.abs(undo.captured);
+          if (captured && captured !== KING) reserve[captured]--;
+          pos.board[from] = undo.moved;
+          pos.board[to] = undo.captured;
+        }
+      }
+
+      // Is this side's king under attack? Works by asking whether the opponent
+      // could capture it if it were their move.
+      function isInCheck(pos, side) {
+        const savedTurn = pos.turn;
+        pos.turn = -side;
+        const attacked = generateMoves(pos).some(([, to]) => pos.board[to] === KING * side);
+        pos.turn = savedTurn;
+        return attacked;
+      }
+
+      // The moves a player may really make: those that don't leave their own
+      // king in check. An empty list means the side to move has lost.
+      function legalMoves(pos) {
+        return generateMoves(pos).filter((move) => {
+          if (Math.abs(pos.board[move[1]]) === KING) return false;
+          const side = pos.turn;
+          const undo = makeMove(pos, move);
+          const safe = !isInCheck(pos, side);
+          unmakeMove(pos, move, undo);
+          return safe;
+        });
+      }
+
+      // List the squares a side attacks with the pieces already on the board.
+      // Returns an array where attacked[i] is true for each attacked square.
+      // Unlike generateMoves(), this includes squares holding the side's own
+      // pieces, because those pieces are protected. Drops are not counted.
+      function attackedSquares(pos, side) {
+        const { board } = pos;
+        const steps = [[], [side], [-3, -2, 2, 3], [-2, 2], [-1, 1], [-1, 1]]; // by piece number
+        const attacked = [];
+        for (let from = 0; from < board.length; from++) {
+          const piece = board[from] * side;
+          if (piece <= 0) continue;
+          const slides = piece === BISHOP || piece === ROOK;
+          for (const step of steps[piece]) {
+            for (let to = from + step; to >= 0 && to < board.length; to += step) {
+              attacked[to] = true;
+              if (board[to] || !slides) break;
+            }
+          }
+        }
+        return attacked;
+      }
+
+      // ---------------------------------------------------------------------
+      // The computer player
+      // ---------------------------------------------------------------------
+
+      // Judge a position without looking ahead. The score is from the point of
+      // view of the side to move: positive is good for them. A pawn is worth 100.
+      function evaluate(pos) {
+        const { board, reserve, turn } = pos;
+        let score = 0; // from White's point of view until the last line
+
+        // Material on the board, with 5 points for each square a pawn has come
+        // from its own end of the board.
+        for (let i = 0; i < board.length; i++) {
+          if (!board[i]) continue;
+          const piece = Math.abs(board[i]);
+          const side = board[i] > 0 ? 1 : -1;
+          score += side * PIECE_VALUE[piece];
+          if (piece === PAWN) score += side * 5 * (side > 0 ? i : board.length - 1 - i);
+        }
+
+        // A piece in reserve counts 10% extra, since it can land anywhere.
+        for (let piece = PAWN; piece <= ROOK; piece++) {
+          score += (reserve[0][piece] - reserve[1][piece]) * PIECE_VALUE[piece] * 1.1;
+        }
+
+        // Freedom to move: 3 points for each move more than the opponent has.
+        const myMoves = generateMoves(pos).length;
+        pos.turn = -turn;
+        const theirMoves = generateMoves(pos).length;
+        pos.turn = turn;
+
+        return score * turn + 3 * (myMoves - theirMoves);
+      }
+
+      // Sort captures of valuable pieces to the front. Trying strong moves first
+      // lets the search skip more of the weak ones.
+      function sortByCapture(pos, list) {
+        const gain = (move) => PIECE_VALUE[Math.abs(pos.board[move[1]])];
+        return list.sort((a, b) => gain(b) - gain(a));
+      }
+
+      const TIME_UP = 'time'; // thrown to abandon a search that runs out of time
+      let searchDeadline = Infinity;
+      let nodeCount = 0;
+
+      // Look ahead and return the best score the side to move can force. This is
+      // a "negamax" search with alpha-beta pruning.
+      //   depth      moves still to look ahead, counting both sides
+      //   alpha      a score the side to move is already sure of elsewhere
+      //   beta       a score the opponent won't allow; stop once it is reached
+      //   ply        moves made since the real position, so quicker wins score higher
+      //   extension  extra captures to follow once depth runs out, so that the
+      //              search doesn't stop in the middle of a trade
+      function search(pos, depth, alpha, beta, ply, extension) {
+        // Checking the clock is slow, so only do it every 512 positions.
+        if ((++nodeCount & 511) === 0 && Date.now() > searchDeadline) throw TIME_UP;
+
+        // If a king can be taken, the previous move was illegal or was mate.
+        const moves = generateMoves(pos);
+        if (moves.some((move) => Math.abs(pos.board[move[1]]) === KING)) return MATE - ply;
+        if (!moves.length) return -(MATE - ply); // no move at all is a loss
+
+        let best = -Infinity;
+        let candidates = moves;
+        if (depth <= 0) {
+          // Out of depth: take the score as it stands, or improve it by capturing.
+          best = evaluate(pos);
+          if (extension <= 0 || best >= beta) return best;
+          alpha = Math.max(alpha, best);
+          candidates = moves.filter((move) => pos.board[move[1]]);
+          extension--;
+        }
+
+        for (const move of sortByCapture(pos, candidates)) {
+          const undo = makeMove(pos, move);
+          // The opponent's best score, with the sign flipped, is ours.
+          const score = -search(pos, Math.max(depth - 1, 0), -beta, -alpha, ply + 1, extension);
+          unmakeMove(pos, move, undo);
+          best = Math.max(best, score);
+          alpha = Math.max(alpha, score);
+          if (alpha >= beta) break; // the opponent would never let us get here
+        }
+        return best;
+      }
+
+      // Choose a move for the side to move.
+      //   maxDepth   how many moves to look ahead, counting both sides
+      //   timeLimit  milliseconds to think, or 0 for no limit
+      //   seen       how often each position has occurred, by positionKey()
+      //   noise      up to this many random points are added to each move's score.
+      //              It varies the games and makes the easy levels easier.
+      // Returns { move, score, depth }, or null if there is no legal move.
+      function chooseMove(position, maxDepth, timeLimit, seen, noise) {
+        const pos = copyPosition(position); // so an abandoned search does no harm
+        searchDeadline = timeLimit ? Date.now() + timeLimit : Infinity;
+
+        let ranked = legalMoves(pos).map((move) => ({ move, score: 0 }));
+        if (!ranked.length) return null;
+        let best = ranked[0];
+        let depthReached = 0;
+
+        try {
+          // Search 1 move ahead, then 2, then 3 and so on. Each round starts with
+          // the best move of the one before, and if time runs out we still have
+          // the answer from the last complete round.
+          for (let depth = 1; depth <= maxDepth; depth++) {
+            let alpha = -Infinity;
+            const results = [];
+            for (const { move } of ranked) {
+              const undo = makeMove(pos, move);
+              const timesSeen = seen[positionKey(pos)] || 0;
+              const luck = noise ? Math.random() * noise : 0;
+              let score;
+              if (timesSeen >= 2) {
+                score = 0; // a third time would be a draw
+              } else {
+                // Moves within `noise` of the best need a true score, because
+                // luck might still put them first.
+                score = -search(pos, depth - 1, -Infinity, -(alpha - noise), 1, 4);
+                // Discourage going back to an earlier position.
+                if (timesSeen && Math.abs(score) < MATE / 2) score -= 60;
+              }
+              unmakeMove(pos, move, undo);
+              results.push({ move, score, total: score + luck });
+              alpha = Math.max(alpha, score);
+            }
+            results.sort((a, b) => b.total - a.total);
+            ranked = results;
+            best = results[0];
+            depthReached = depth;
+            if (Math.abs(best.score) > MATE / 2) break; // a forced win or loss
+          }
+        } catch (error) {
+          if (error !== TIME_UP) throw error;
+        }
+        return { move: best.move, score: best.score, depth: depthReached };
+      }
+
+      // Lets the engine be loaded in Node.js for testing. Ignored by browsers.
+      if (typeof module !== 'undefined') {
+        module.exports = { createPosition, generateMoves, makeMove, unmakeMove, legalMoves, isInCheck, positionKey, attackedSquares, evaluate, chooseMove };
+      }
+    </script>
+
+    <script>
+      /* =====================================================================
+         PART 2: THE WEB PAGE
+         Draws the board, handles clicks and runs the game, using the engine
+         above. The braces keep these names out of the page's global scope.
+         ===================================================================== */
+      {
+        const SETUP = 'KRNBP....pbnrk'; // the starting position
+        const PIECE_NAME = ['', 'Pawn', 'Knight', 'Bishop', 'Rook', 'King'];
+        const PIECE_LETTER = ['', 'P', 'N', 'B', 'R', 'K'];
+
+        // The computer levels, in the order of the level menu: Easy, Medium, Hard.
+        // See chooseMove() for what the numbers mean.
+        const LEVELS = [
+          { depth: 1, time: 0, noise: 90 },
+          { depth: 3, time: 0, noise: 20 },
+          { depth: 20, time: 1200, noise: 3 },
+        ];
+
+        const byId = (id) => document.getElementById(id);
+
+        // --- Drawing the pieces --------------------------------------------
+
+        // The outline of each piece in a 40 x 40 box. All share the same base.
+        const PIECE_SHAPE = [
+          '',
+          'M20 7a6 6 0 0 1 4 10.500L26 28H14l2-10.500A6 6 0 0 1 20 7Z',
+          'M13 28c0-7 6-8 6-12-3 2-5 4-8 3l-1-4c4-3 5-8 10-9l1-3 3 4c6 4 6 12 5 21Z',
+          'M20 3a3 3 0 0 1 2 5c5 4 7 9 4 13l-1 7H15l-1-7c-3-4-1-9 4-13a3 3 0 0 1 2-5Z',
+          'M11 6h4v3h3V6h4v3h3V6h4v8l-3 2v12H14V16l-3-2Z',
+          'M18.500 2h3v3h3v3h-3v3c9-3 13 4 6 11l-1 6H13.500l-1-6c-7-7-3-14 6-11V8h-3V5h3Z',
+        ];
+        const BASE_SHAPE = 'M10 29h20l2 7H8Z';
+
+        // The SVG drawing of a piece: positive for White, negative for Black.
+        function pieceSvg(piece) {
+          const white = piece > 0;
+          const fill = white ? '#fffdf6' : '#1d1408';
+          const line = white ? '#1d1408' : '#fffdf6';
+          return `<svg viewBox="0 0 40 40" aria-hidden="true">
+            <g fill="${fill}" stroke="${line}" stroke-width="${white ? 2 : 1.3}" stroke-linejoin="round">
+              <path d="${PIECE_SHAPE[Math.abs(piece)]}"/><path d="${BASE_SHAPE}"/>
+            </g></svg>`;
+        }
+
+        // --- The state of the game ------------------------------------------
+
+        let pos; // the current position (see the engine)
+        let history; // every move played, which is all that Undo needs
+        let notation; // the same moves as text, for the move list
+        let seen; // how often each position has occurred
+        let result; // the message once the game is over, otherwise ''
+        let selected; // the piece the player clicked: { from, drop }, or null
+        let hint; // the move suggested by the Hint button, or null
+        let timer; // the pending computer move, so a new game can cancel it
+
+        // The Players menu: 1 = you play White, -1 = you play Black, 0 = two players.
+        const playerSide = () => +byId('mode').value;
+        const isHumanTurn = () => playerSide() === 0 || playerSide() === pos.turn;
+        const sideName = (side) => (side > 0 ? 'White' : 'Black');
+
+        // --- Running the game -----------------------------------------------
+
+        // Start over and replay a list of moves: none for a new game, or all but
+        // the last few for Undo.
+        function resetGame(moves) {
+          clearTimeout(timer);
+          pos = createPosition(SETUP);
+          history = [];
+          notation = [];
+          seen = { [positionKey(pos)]: 1 };
+          result = '';
+          selected = hint = null;
+          for (const move of moves) applyMove(move);
+          draw();
+          computerTurn();
+        }
+
+        // Play a move, note it in the move list and see whether the game is over.
+        function applyMove(move) {
+          const [from, to, drop] = move;
+          const mover = pos.turn;
+          const piece = drop || Math.abs(pos.board[from]);
+          const isCapture = !drop && pos.board[to] !== 0;
+
+          makeMove(pos, move);
+          history.push(move);
+          const key = positionKey(pos);
+          seen[key] = (seen[key] || 0) + 1;
+
+          const canMove = legalMoves(pos).length > 0;
+          const check = isInCheck(pos, pos.turn);
+          if (!canMove) result = `${check ? 'Checkmate' : 'No legal moves left'}. ${sideName(mover)} wins.`;
+          else if (seen[key] >= 3) result = 'Same position three times. Draw.';
+
+          // Examples: N3-6 moves, B4x10 captures, P@7 is a drop, P13-14=R becomes
+          // a rook. A + at the end means check and # means checkmate.
+          let text = PIECE_LETTER[piece];
+          text += drop ? '@' : from + 1 + (isCapture ? 'x' : '-');
+          text += to + 1;
+          if (piece === PAWN && Math.abs(pos.board[to]) === ROOK) text += '=R';
+          if (check) text += canMove ? '+' : '#';
+          notation.push(text);
+        }
+
+        // Play a move, redraw, and let the computer answer if it is its turn.
+        function playMove(move) {
+          applyMove(move);
+          selected = hint = null;
+          draw();
+          computerTurn();
+        }
+
+        // If it is the computer's turn, move after a short pause. The pause lets
+        // the browser show the player's own move first.
+        function computerTurn() {
+          if (result || isHumanTurn()) return;
+          timer = setTimeout(() => {
+            const level = LEVELS[+byId('lvl').value];
+            playMove(chooseMove(pos, level.depth, level.time, seen, level.noise).move);
+          }, 350);
+        }
+
+        // --- Drawing the game -----------------------------------------------
+
+        // The piece to highlight: the player's choice, or else the hint's piece.
+        function activePiece() {
+          if (selected) return selected;
+          return hint && { from: hint[0], drop: hint[2] };
+        }
+
+        const isMoveOf = (move, piece) => move[0] === piece.from && move[2] === piece.drop;
+
+        // Redraw everything that changes: board, reserves, message and move list.
+        function draw() {
+          const canPlay = isHumanTurn() && !result;
+          const active = activePiece();
+          const check = isInCheck(pos, pos.turn);
+          const lastMove = history[history.length - 1];
+
+          // Squares to mark as destinations: all of them for a selected piece,
+          // but only the suggested one for a hint.
+          const targets = [];
+          if (canPlay && active) {
+            for (const move of legalMoves(pos)) {
+              if (isMoveOf(move, active) && (selected || move[1] === hint[1])) targets.push(move[1]);
+            }
+          }
+
+          // Red marks show what the player's opponent attacks. With two players,
+          // that is the opponent of whoever is to move.
+          const viewer = playerSide() || pos.turn;
+          const attacked = byId('atk').checked ? attackedSquares(pos, -viewer) : [];
+
+          // Redrawing replaces the buttons, so remember which one had the
+          // keyboard focus and give it back at the end.
+          const focusedId = document.activeElement?.id;
+
+          byId('bd').innerHTML = pos.board
+            .map((piece, i) => {
+              const isTarget = targets.includes(i);
+              const classes = ['c']; // the styles for these are in the style block above the board
+              if (i % 2) classes.push('d');
+              if (isTarget) classes.push('to');
+              if (isTarget && piece) classes.push('cap');
+              if (active && active.from === i) classes.push('sel');
+              if (lastMove && (lastMove[0] === i || lastMove[1] === i)) classes.push('last');
+              if (check && piece === KING * pos.turn) classes.push('chk');
+              if (attacked[i]) classes.push('atk');
+
+              // A description of the square for screen readers.
+              let label = `Square ${i + 1}, `;
+              label += piece ? `${sideName(piece)} ${PIECE_NAME[Math.abs(piece)]}` : 'empty';
+              if (isTarget) label += ', can move here';
+              if (attacked[i]) label += ', attacked';
+
+              return `<button class="${classes.join(' ')}" id="c${i}" aria-label="${label}">
+                ${piece ? pieceSvg(piece) : ''}<i>${i + 1}</i></button>`;
+            })
+            .join('');
+
+          drawReserve(1, canPlay, active);
+          drawReserve(-1, canPlay, active);
+
+          const name = sideName(pos.turn);
+          let message = result;
+          if (!message && canPlay) {
+            message = `${name} to move${check ? ': you are in check' : ''}.`;
+            if (!history.length) message += ' Choose a piece to see where it can go.';
+          } else if (!message) {
+            message = `${name} is thinking${check ? ', in check' : ''}…`;
+          }
+          byId('st').textContent = message;
+
+          // Number the moves in pairs, White's and then Black's: "1. P5-6 B11-9".
+          byId('log').textContent = notation
+            .map((text, i) => (i % 2 ? text : `${i / 2 + 1}. ${text}`))
+            .join('  ');
+
+          byId('undo').disabled = !history.length;
+          byId('hint').disabled = !canPlay;
+          byId('lvl').disabled = playerSide() === 0;
+          if (focusedId) byId(focusedId)?.focus({ preventScroll: true });
+        }
+
+        // Draw one side's reserve: a button with a count for each kind of piece.
+        function drawReserve(side, canPlay, active) {
+          const index = reserveIndex(side);
+          const isTheirTurn = pos.turn === side;
+          const buttons = pos.reserve[index].map((count, piece) => {
+            if (!count) return '';
+            const isActive = active && active.drop === piece && isTheirTurn;
+            return `<button id="r${index}${piece}" class="${isActive ? 'sel' : ''}"
+              ${canPlay && isTheirTurn ? '' : 'disabled'}
+              aria-label="Drop ${PIECE_NAME[piece]}, ${count} in reserve">${pieceSvg(piece * side)}${count}</button>`;
+          });
+          byId('h' + index).innerHTML = buttons.join('') || '<em>Empty</em>';
+        }
+
+        // Explain why the piece on a square can't move.
+        function whyStuck(square) {
+          const name = PIECE_NAME[Math.abs(pos.board[square])].toLowerCase();
+          const couldMove = generateMoves(pos).some((move) => move[0] === square);
+          if (!couldMove) return `That ${name} is blocked by your own pieces.`;
+          if (name === 'king') return 'Your king has no safe square to move to.';
+          if (isInCheck(pos, pos.turn)) return `Moving that ${name} wouldn't get your king out of check.`;
+          return `That ${name} is pinned: moving it would leave your king in check.`;
+        }
+
+        // --- Clicks and menus -----------------------------------------------
+
+        // One handler for the whole board. A click either finishes a move or
+        // selects a piece.
+        byId('bd').onclick = (event) => {
+          const button = event.target.closest('.c');
+          if (!button || result || !isHumanTurn()) return;
+          const square = +button.id.slice(1); // the id is 'c' and the index
+
+          // Is this a legal destination for the highlighted piece? Then play it.
+          const active = activePiece();
+          const move = active && legalMoves(pos).find((m) => isMoveOf(m, active) && m[1] === square);
+          if (move) return playMove(move);
+
+          // Otherwise select our own piece here, or clear the selection when it
+          // was already selected or the square isn't ours.
+          hint = null;
+          const isOwnPiece = pos.board[square] * pos.turn > 0;
+          const wasSelected = selected && selected.from === square;
+          selected = isOwnPiece && !wasSelected ? { from: square, drop: 0 } : null;
+          draw();
+          if (selected && !legalMoves(pos).some((m) => m[0] === square)) {
+            byId('st').textContent = whyStuck(square);
+          }
+        };
+
+        // Clicking a reserve piece selects it for a drop, or unselects it.
+        for (const index of [0, 1]) {
+          byId('h' + index).onclick = (event) => {
+            const button = event.target.closest('button');
+            if (!button || button.disabled) return;
+            const piece = +button.id[2]; // the id is 'r', the side and the piece
+            hint = null;
+            selected = selected && selected.drop === piece ? null : { from: -1, drop: piece };
+            draw();
+          };
+        }
+
+        byId('new').onclick = () => resetGame([]);
+        byId('mode').onchange = () => resetGame([]);
+
+        // Undo takes back one move. Against the computer it goes on until it is
+        // the player's turn again, so the computer's answer goes too.
+        byId('undo').onclick = () => {
+          const moves = history.slice(0, -1);
+          const side = playerSide();
+          const turnAfter = () => (moves.length % 2 ? -1 : 1);
+          while (side && moves.length && turnAfter() !== side) moves.pop();
+          resetGame(moves);
+        };
+
+        // A hint is the computer's own choice after 0.7 seconds of thought.
+        byId('hint').onclick = () => {
+          selected = null;
+          hint = chooseMove(pos, 20, 700, seen, 1).move;
+          draw();
+        };
+
+        // Remember the attack marks setting in this browser. Storage can be
+        // turned off, so a failure here is ignored.
+        byId('atk').onchange = () => {
+          try {
+            localStorage.setItem('sf-atk', byId('atk').checked ? 1 : '');
+          } catch {}
+          draw();
+        };
+
+        // --- The rules and strategy diagrams --------------------------------
+
+        // The rules. Each diagram is a strip of 7 squares: `at` is where the
+        // piece stands and `reach` is where the dots go, both counted from 0.
+        const RULES = [
+          { piece: KING, at: 3, reach: [2, 4], text: 'One square either way, never into check.' },
+          { piece: ROOK, at: 3, reach: [0, 1, 2, 4, 5, 6], text: 'Slides any distance until something blocks it.' },
+          {
+            piece: KNIGHT, at: 3, reach: [0, 1, 5, 6],
+            text: 'Leaps exactly two or three squares, over anything in between.',
+          },
+          {
+            piece: BISHOP, at: 2, reach: [0, 4, 6],
+            text: 'Slides any distance along its own color, passing over anything on the other color. ' +
+              'Only a piece on its own color blocks it, and that includes your own pieces.',
+          },
+          {
+            piece: PAWN, at: 3, reach: [4],
+            text: 'One square forward, and captures the same way. Becomes a rook on the far end square.',
+          },
+        ];
+        byId('pcs').innerHTML = RULES.map(({ piece, at, reach, text }) => {
+          const squares = [0, 1, 2, 3, 4, 5, 6].map((i) => {
+            if (i === at) return `<span>${pieceSvg(piece)}</span>`;
+            return `<span>${reach.includes(i) ? '<b></b>' : ''}</span>`;
+          });
+          return `<div><div class="mini" aria-hidden="true">${squares.join('')}</div>
+            <h3>${PIECE_NAME[piece]}</h3><p>${text}</p></div>`;
+        }).join('');
+
+        // A strategy diagram, written like SETUP, with some squares outlined in red.
+        function drawStrip(id, setup, outlined) {
+          byId(id).innerHTML = createPosition(setup)
+            .board.map((piece, i) => {
+              return `<span class="${outlined.includes(i) ? 'hot' : ''}">${piece ? pieceSvg(piece) : ''}</span>`;
+            })
+            .join('');
+        }
+        drawStrip('s1', 'K..n...', [2, 3]);
+        drawStrip('s2', 'KR.n...', [0]);
+        drawStrip('s3', 'K...b..', [2]);
+
+        // --- Switching between the game and the strategy tips ---------------
+
+        // Both are in this file, and only one is shown at a time. The address
+        // decides which: with #strategy-tips at the end it is the tips.
+        function showView() {
+          const showTips = location.hash === '#strategy-tips';
+          byId('vgame').hidden = showTips;
+          byId('vtips').hidden = !showTips;
+          document.title = showTips ? 'Strategy tips - Monorank' : 'Monorank';
+          scrollTo(0, 0);
+        }
+        addEventListener('hashchange', showView);
+        showView();
+
+        // --- Starting up ----------------------------------------------------
+
+        // Begin a new game, or continue one if there is saved state.
+        function start(saved) {
+          saved = saved || {};
+          let marks = saved.atk;
+          try {
+            marks ??= !!localStorage.getItem('sf-atk');
+          } catch {}
+          byId('atk').checked = !!marks;
+          if (saved.mode != null) {
+            byId('mode').value = saved.mode;
+            byId('lvl').value = saved.lvl;
+          }
+          resetGame(saved.hist || []);
+        }
+
+        // When the page is open as a Claude artifact, window.claude keeps the game
+        // going while the page is updated. Anywhere else it doesn't exist, and
+        // the last line just starts a new game.
+        const hot = window.claude?.hot;
+        hot?.snapshot?.(() => ({
+          mode: byId('mode').value,
+          lvl: byId('lvl').value,
+          atk: byId('atk').checked,
+          hist: history,
+        }));
+        if (hot?.ready) hot.ready(start);
+        else start(hot?.data);
+      }
+    </script>
+  </body>
+</html>
