@@ -112,6 +112,8 @@ Monorank isn't the first one-dimensional chess, and the earlier ones are worth a
 
 What sets Monorank apart is the drops, which come from shogi.
 
-## Credits
+## Credits and license
 
 Roger Meier, 2026. Written with Claude (Anthropic).
+
+Released under the [MIT License](LICENSE).
